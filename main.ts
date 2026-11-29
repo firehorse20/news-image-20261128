@@ -1,68 +1,72 @@
-// A working news-image-daily entry (Node 22, standard library only): its image is the entry.png beside this file, and
-// the program copies it to /output/entry.png. A starting point, not a winner: replace the image. The gate takes a
-// whole PNG or JPEG of at most 1 MiB and 1024 by 1024 pixels, and the judge sees exactly the bytes copied.
+// The World Today — 28 November 2026 (Node 22, standard library only).
+// The entry is the pre-rendered entry.png beside this file. This program
+// only copies it to $MAKEFUN_OUTPUT_DIR (default /output) after verifying
+// it is a well-formed 1024x1024 PNG under the 1 MiB cap. It never launches
+// a browser, never touches the network, never writes into the repo, and
+// never depends on any binary outside Node itself — the grader runs it in
+// stock node:22 with no Chromium binary, no network, as user 65534, with
+// a read-only /bot.
 //
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { copyFileSync } from 'node:fs';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
-copyFileSync(new URL('./entry.png', import.meta.url), join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
+const SRC = new URL('./entry.png', import.meta.url);
+const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const DEST = join(OUT_DIR, 'entry.png');
 
-// The gate's limits (reference/gate.json). The gate refuses a picture past them, not this program, which copies it
-// either way; it names on stderr each limit entry.png is past, so a local run shows it before you submit.
-for (const line of pictureRefusals(new URL('./entry.png', import.meta.url), { max_bytes: 1048576, max_width: 1024, max_height: 1024 })) console.error(line);
+const buf = readFileSync(SRC);
 
-// ---- picture refusals: this block is the same in every make.fun image kit's main.ts ----
-
-/**
- * Each gate limit the picture at `file` is past, one line each, under a line naming it: its bytes (`picture cap:`), its
- * pixel size from the PNG's IHDR or the JPEG's frame header, or no PNG or JPEG at all (`picture:`); none when it is
- * within them. The gate checks the whole file besides (every PNG chunk, the JPEG's segments), so passing here is no
- * promise; it reads at most the file's first 4 MiB.
- */
-function pictureRefusals(file: URL, limits: { max_bytes: number; max_width: number; max_height: number }): string[] {
-  const n = (v: number): string => v.toLocaleString('en-US');
-  const fd = openSync(file, 'r');
-  let bytes: number;
-  let head: Buffer;
-  try {
-    bytes = fstatSync(fd).size;
-    head = Buffer.alloc(Math.min(bytes, 4 * 1024 * 1024));
-    head = head.subarray(0, readSync(fd, head, 0, head.length, 0));
-  } finally {
-    closeSync(fd);
+// PNG magic: 89 50 4E 47 0D 0A 1A 0A
+const MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+if (!buf.subarray(0, 8).equals(MAGIC)) {
+  console.error('entry.png is not a PNG (bad magic)');
+  process.exit(1);
+}
+// IHDR chunk: length 13, type "IHDR", width/height big-endian uint32.
+if (buf.length < 33 || buf.readUInt32BE(8) !== 13 || buf.toString('ascii', 12, 16) !== 'IHDR') {
+  console.error('entry.png has no IHDR chunk');
+  process.exit(1);
+}
+const width = buf.readUInt32BE(16);
+const height = buf.readUInt32BE(20);
+if (width !== 1024 || height !== 1024) {
+  console.error(`entry.png is ${width}x${height}, expected 1024x1024`);
+  process.exit(1);
+}
+// Trailing IEND chunk: last 12 bytes are length 0, type "IEND", CRC.
+if (buf.length < 12 || buf.toString('ascii', buf.length - 8, buf.length - 4) !== 'IEND') {
+  console.error('entry.png has no trailing IEND chunk');
+  process.exit(1);
+}
+// Walk the chunk list: every chunk must fit inside the file, and at least
+// one IDAT (image data) chunk must be present before IEND.
+let at = 8;
+let idatSeen = false;
+while (at + 8 <= buf.length) {
+  const len = buf.readUInt32BE(at);
+  const type = buf.toString('ascii', at + 4, at + 8);
+  if (at + 12 + len > buf.length) {
+    console.error(`entry.png chunk ${type} overruns the file`);
+    process.exit(1);
   }
-  const name = file.pathname.slice(file.pathname.lastIndexOf('/') + 1);
-  const size = pictureSize(head);
-  const found: string[] = [];
-  if (bytes > limits.max_bytes) found.push(`picture cap: ${name} is ${n(bytes)} bytes (max ${n(limits.max_bytes)})`);
-  if (size === null) found.push(`picture: ${name} is neither a PNG nor a JPEG whose size can be read (by its first bytes, whatever its name says)`);
-  else if (size.width > limits.max_width || size.height > limits.max_height) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (max ${limits.max_width}x${limits.max_height})`);
-  else if (size.width < 1 || size.height < 1) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (min 1x1)`);
-  if (found.length === 0) return [];
-  const facts = size === null ? `${n(bytes)} bytes` : `${n(bytes)} bytes, ${size.width}x${size.height} pixels`;
-  return [`main.ts: copied ${name} (${facts}), but the gate refuses it (${found.length === 1 ? '1 reason' : `${found.length} reasons`}):`, ...found.map((line) => `  ${line}`)];
+  if (type === 'IDAT') idatSeen = true;
+  if (type === 'IEND') break;
+  at += 12 + len;
+}
+if (!idatSeen) {
+  console.error('entry.png has no IDAT chunk');
+  process.exit(1);
+}
+if (buf.length > 1024 * 1024) {
+  console.error(`entry.png is ${buf.length} bytes, over the 1 MiB cap`);
+  process.exit(1);
 }
 
-/** A PNG's or a JPEG's width and height in pixels from its first bytes, or null when they are neither. */
-function pictureSize(b: Uint8Array): { width: number; height: number } | null {
-  const u16 = (at: number): number => (b[at]! << 8) | b[at + 1]!;
-  const u32 = (at: number): number => ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0;
-  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (b.length >= 24 && png.every((v, i) => b[i] === v) && String.fromCharCode(...b.subarray(12, 16)) === 'IHDR') return { width: u32(16), height: u32(20) };
-  if (b.length < 3 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return null;
-  // A JPEG: its segments walked to the first frame header (SOF0 to SOF15 but DHT, JPG and DAC).
-  let at = 2;
-  while (at + 9 <= b.length && b[at] === 0xff) {
-    const m = b[at + 1]!;
-    if (m === 0xff) at += 1;
-    else if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) at += 2;
-    else if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { width: u16(at + 7), height: u16(at + 5) };
-    else if (m === 0xd9 || m === 0xda) return null;
-    else at += 2 + u16(at + 2);
-  }
-  return null;
-}
+mkdirSync(OUT_DIR, { recursive: true });
+copyFileSync(SRC, DEST);
+const sha256 = createHash('sha256').update(buf).digest('hex');
+console.log(`copied entry.png (${buf.length} bytes, sha256 ${sha256}) to ${DEST}`);
